@@ -1,0 +1,43 @@
+Subject: [PATCH] comcast - SERXIONE-9253 - Do not wait for frame callback on WebGL host-window swap
+
+Non-composited WebGL (m_rendersToHostWindow) swaps straight to the host window
+on the WebProcess main thread. With the default EGL swap interval of 1 the
+Broadcom platform EGL (WaitWlFrame) waits, without a timeout, for a
+wl_surface.frame callback. Once the app surface is hidden the compositor
+withholds that callback for a long time, the main thread stays blocked in
+poll() and the browser watchdog kills the "unresponsive" WebProcess (SIGFPE).
+
+Set the swap interval of the host-window surface to 0 so the swap never waits.
+
+---
+diff --git a/Source/WebCore/platform/graphics/texmap/GraphicsContextGLTextureMapperANGLE.cpp b/Source/WebCore/platform/graphics/texmap/GraphicsContextGLTextureMapperANGLE.cpp
+index 1c77f4b9a08a..e88df5675b4a 100644
+--- a/Source/WebCore/platform/graphics/texmap/GraphicsContextGLTextureMapperANGLE.cpp
++++ b/Source/WebCore/platform/graphics/texmap/GraphicsContextGLTextureMapperANGLE.cpp
+@@ -420,6 +420,14 @@ void GraphicsContextGLTextureMapperANGLE::prepareForDisplay()
+         return;
+ 
+     if (m_rendersToHostWindow) {
++        // SERXIONE-9253: with the default swap interval of 1 the platform EGL (Broadcom wl_client WaitWlFrame)
++        // waits, without a timeout, for a wl_surface.frame callback. The compositor can withhold that callback
++        // for a long time once the app surface is hidden, which blocks the main thread until the browser
++        // watchdog kills the process. Use a swap interval of 0 for the host-window surface so the swap never waits.
++        if (!m_hostWindowSwapIntervalSet) {
++            EGL_SwapInterval(m_displayObj, 0);
++            m_hostWindowSwapIntervalSet = true;
++        }
+         EGL_SwapBuffers(m_displayObj, m_surfaceObj);
+         return;
+     }
+diff --git a/Source/WebCore/platform/graphics/texmap/GraphicsContextGLTextureMapperANGLE.h b/Source/WebCore/platform/graphics/texmap/GraphicsContextGLTextureMapperANGLE.h
+index 8017fb2f558e..e67670322bcd 100644
+--- a/Source/WebCore/platform/graphics/texmap/GraphicsContextGLTextureMapperANGLE.h
++++ b/Source/WebCore/platform/graphics/texmap/GraphicsContextGLTextureMapperANGLE.h
+@@ -88,6 +88,7 @@ private:
+ 
+     GCGLuint m_compositorTexture { 0 };
+     bool m_isCompositorTextureInitialized { false };
++    bool m_hostWindowSwapIntervalSet { false };
+ 
+ #if PLATFORM(GTK) || PLATFORM(WPE)
+     std::unique_ptr<GLFence> m_frameFence;
